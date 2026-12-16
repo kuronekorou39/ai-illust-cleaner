@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 from cleaner import metadata as md
 from cleaner.cutout import cutout, merge_alpha
 from cleaner.denoise import clean, load_image, save_png
+from cleaner.video import Cancelled, process_video
 from .errors import summary as error_summary
 from .widgets import Segmented, button, label
 from .winchrome import apply_dark_titlebar
@@ -94,7 +95,7 @@ class MetaDialog(_Dialog):
         if tab == 'gen':
             self.view.setPlainText(_gen_text(self._meta.gen))
         else:
-            self.view.setPlainText(_all_text(self._meta) or 'この画像にはメタデータがありません。')
+            self.view.setPlainText(_all_text(self._meta) or 'メタデータはありません。')
 
     def _copy_prompt(self):
         QApplication.clipboard().setText(self._meta.gen.prompt)
@@ -104,20 +105,27 @@ class MetaDialog(_Dialog):
 class SaveDialog(_Dialog):
     """保存の設定：処理を反映するか、どの種類のメタデータを消すか"""
 
-    def __init__(self, parent, meta, processed_ready, apply=True, keep=()):
+    def __init__(self, parent, meta, processed_ready, apply=True, keep=(), video=False):
         super().__init__(parent, '保存', 500)
         self._meta = meta
+        self._video = video
 
-        self.apply = QRadioButton('ノイズ除去と背景の透過を反映する（PNG で保存）')
-        self.original = QRadioButton(f'元の画像のまま（{meta.format}形式のまま、画素も変えない）' if meta.strippable
-                                     else '元の画像のまま（PNG で保存し直す）')
+        if video:
+            apply_text = 'ノイズ除去をすべてのフレームに反映する（MP4 で保存）'
+            original_text = '元の動画のまま（映像も音声も変えない）'
+        else:
+            apply_text = 'ノイズ除去と背景の透過を反映する（PNG で保存）'
+            original_text = (f'元の画像のまま（{meta.format}形式のまま、画素も変えない）' if meta.strippable
+                             else '元の画像のまま（PNG で保存し直す）')
+        self.apply = QRadioButton(apply_text)
+        self.original = QRadioButton(original_text)
         group = QButtonGroup(self)
         for b in (self.apply, self.original):
             b.setCursor(Qt.PointingHandCursor)
             group.addButton(b)
         self.apply.setEnabled(processed_ready)
         (self.apply if apply and processed_ready else self.original).setChecked(True)
-        self.body.addWidget(label('画像', 'section'))
+        self.body.addWidget(label('動画' if video else '画像', 'section'))
         self.body.addWidget(self.apply)
         self.body.addWidget(self.original)
 
@@ -140,7 +148,7 @@ class SaveDialog(_Dialog):
             self.body.addLayout(item)
             self.boxes[g] = box
         if not groups:
-            self.body.addWidget(label('この画像にはメタデータがありません。', 'muted'))
+            self.body.addWidget(label('メタデータはありません。', 'muted'))
         self.note = label('', 'small')
         self.note.setWordWrap(True)
         self.body.addWidget(self.note)
@@ -175,9 +183,78 @@ class SaveDialog(_Dialog):
         else:
             text = (f'{self._meta.format}形式は部分的に消せないため、PNG として保存し直し、'
                     'メタデータはすべて削除します（色の情報は残します）。')
+        if self._video:
+            text = ''
         if self.apply_processing() and 'c2pa' in self._meta.groups():
-            text += '\nC2PA は署名が処理後の画像と合わなくなるため、反映するときは引き継ぎません。'
-        self.note.setText(text)
+            text += f'\nC2PA は署名が処理後の{"動画" if self._video else "画像"}と合わなくなるため、反映するときは引き継ぎません。'
+        self.note.setText(text.strip())
+        self.note.setVisible(bool(text))
+
+
+class VideoThread(QThread):
+    progress = Signal(int, int)   # 済んだ枚数、全体の枚数
+    ended = Signal(bool, str)     # 保存できたか、エラーの文（中止では空）
+
+    def __init__(self, src, dst, params, remove, parent=None):
+        super().__init__(parent)
+        self._args = src, dst, params.mode, params.lam, params.dark, params.grad, remove
+        self.cancelled = False
+
+    def _step(self, done, total):
+        self.progress.emit(done, total)
+        return not self.cancelled
+
+    def run(self):
+        ok, error = False, ''
+        try:
+            process_video(*self._args, progress=self._step)
+            ok = True
+        except Cancelled:
+            pass
+        except Exception as e:
+            error = error_summary(e)
+        self.ended.emit(ok, error)
+
+
+class VideoDialog(_Dialog):
+    """動画全体を処理して保存する。開くとすぐに始まり、終わると閉じる（中止と失敗では reject）"""
+
+    def __init__(self, parent, src, dst, params, remove):
+        super().__init__(parent, '動画を保存', 460)
+        self.error = ''
+        self.status = label('準備中', 'muted')
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.stop = button('中止', 'secondary')
+        self.stop.clicked.connect(self.reject)
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        foot.addWidget(self.stop)
+        self.body.addWidget(label(dst.name, 'section'))
+        self.body.addWidget(self.bar)
+        self.body.addWidget(self.status)
+        self.body.addLayout(foot)
+        self._thread = VideoThread(src, dst, params, remove, self)
+        self._thread.progress.connect(self._on_progress)
+        self._thread.ended.connect(self._on_ended)
+        self._thread.start()
+
+    def _on_progress(self, done, total):
+        self.bar.setRange(0, total)
+        self.bar.setValue(done)
+        if not self._thread.cancelled:
+            self.status.setText('書き出しを仕上げています' if done == total else f'{done} / {total} フレーム')
+
+    def _on_ended(self, ok, error):
+        self._thread.wait()
+        self.error = error
+        self.done(QDialog.Accepted if ok else QDialog.Rejected)
+
+    def reject(self):
+        """中止を頼み、処理が止まってから閉じる"""
+        self._thread.cancelled = True
+        self.stop.setEnabled(False)
+        self.status.setText('中止しています')
 
 
 def batch_output(out_dir, src):

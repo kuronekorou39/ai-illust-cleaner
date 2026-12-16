@@ -13,7 +13,7 @@ META_PREVIEW_CHARS = 140
 META_SUMMARY_KEYS = ('シード値', 'モデル')   # 左パネルに出す生成設定
 NOISE_HELP = ('線以外の塗りにある細かな色のばらつきで、小さいほどきれいです。\n'
               'SSIM・PSNR は処理前との近さで、大きいほど元の絵を保っています。')
-META_HELP = '画像ファイルに埋め込まれた、画素以外の情報です。'
+META_HELP = 'ファイルに埋め込まれた、画素以外の情報です。'
 MOSTLY_LINES = 0.5   # 線とみなした割合がこれを超えたら、ほとんど処理できていない
 NOISE_LEFT_TITLE = '処理後もノイズが多く残っています'
 NOISE_LEFT_TEXT = {
@@ -142,6 +142,7 @@ class InfoPanel(QFrame):
         lay.addStretch(1)
 
         self._metrics = {'before': None, 'after': None}
+        self._video = False
         self._sync_loaded(False)
 
     def _sync_loaded(self, loaded):
@@ -157,13 +158,21 @@ class InfoPanel(QFrame):
         self.name.setText(QFontMetrics(self.name.font()).elidedText(path.name, Qt.ElideMiddle, width))
         self.name.setToolTip(str(path))
         alpha = '透過あり' if src.alpha is not None else '透過なし'
-        self.info.setText(f'{w} × {h}　{path.suffix[1:].upper()}　{alpha}')
+        if src.video:
+            detail = f'{float(src.video.fps):.4g} fps　{src.video.duration:.1f} 秒'
+        else:
+            detail = alpha
+        self.info.setText(f'{w} × {h}　{path.suffix[1:].upper()}　{detail}')
+        self._video = src.video is not None
         self._show_meta(src.metadata)
-        for kind in ('before', 'after'):
-            self.set_metrics(kind, None)
+        self.clear_metrics()
         self.noise_warn.reset()
         self.noise_warn.hide()
         self._sync_loaded(True)
+
+    def clear_metrics(self):
+        for kind in ('before', 'after'):
+            self.set_metrics(kind, None)
 
     def _show_meta(self, meta):
         groups = meta.groups()
@@ -194,7 +203,8 @@ class InfoPanel(QFrame):
 
     def set_analysis(self, metrics, uniform_bg):
         """元画像の計測結果"""
-        self.info.setText(self.info.text() + ('　背景 単色' if uniform_bg else '　背景 複雑'))
+        if not self._video:   # 動画では背景を透過しない
+            self.info.setText(self.info.text() + ('　背景 単色' if uniform_bg else '　背景 複雑'))
         self.set_metrics('before', metrics)
 
     def set_metrics(self, kind, metrics):
@@ -213,7 +223,8 @@ class InfoPanel(QFrame):
 
     def _sync_warn(self, after):
         """処理しても対象外の強さのノイズが残るときだけ、原因に合わせた注意を出す"""
-        left = after is not None and score.noise_level(after['mean']) == 'extreme'
+        # 動画は圧縮で画像より強いノイズが付くため、画像用の区分は当てはまらない
+        left = not self._video and after is not None and score.noise_level(after['mean']) == 'extreme'
         if left:
             cause = 'lines' if after['line_ratio'] > MOSTLY_LINES else 'strong'
             self.noise_warn.set_content(NOISE_LEFT_TITLE, NOISE_LEFT_TEXT[cause])

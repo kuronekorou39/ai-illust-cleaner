@@ -1,5 +1,6 @@
 """裏で走る処理（全体処理・表示範囲だけのプレビュー処理）"""
 import threading
+from pathlib import Path
 from dataclasses import dataclass, field
 from itertools import count
 
@@ -10,7 +11,8 @@ from cleaner.common import psnr, ssim
 from cleaner.cutout import cutout, is_uniform_background, merge_alpha
 from cleaner.denoise import blend, line_mask, load_image, smooth
 from cleaner import metadata as md
-from cleaner import noise
+from cleaner import mp4meta, noise
+from cleaner.video import VIDEO_SUFFIXES, VideoInfo, probe, read_frame
 from . import errors
 from .imaging import composite_on_checker, composite_on_white, noise_image, noise_view
 
@@ -43,17 +45,22 @@ class Params:
 
 @dataclass
 class Source:
-    """読み込んだ画像"""
+    """読み込んだ画像。動画では、選んでいる1フレーム"""
     path: str
     rgb: np.ndarray
     alpha: np.ndarray | None
     meta: dict
     metadata: object = None   # metadata.Metadata（種類ごとの項目と生成情報）
     display: np.ndarray = None
+    base: np.ndarray = None    # ノイズ除去をかける画像。動画では前後のフレームと平均したもの
+    video: VideoInfo | None = None
+    frame: int = 0
     id: int = field(default_factory=lambda: next(_source_ids))
 
     def __post_init__(self):
         self.display = composite_on_white(self.rgb, self.alpha)
+        if self.base is None:
+            self.base = self.rgb
 
 
 class LatestWorker(QThread):
@@ -111,10 +118,10 @@ class FullProcessor:
         src, params, noise_key = job
         key = (src.id, params.smooth_key)
         if key != self._cache_key:
-            self._smoothed = smooth(src.rgb, params.mode, params.lam)
+            self._smoothed = smooth(src.base, params.mode, params.lam)
             self._cache_key = key
-        mask = line_mask(src.rgb, params.dark, params.grad)
-        result = blend(src.rgb, self._smoothed, mask)
+        mask = line_mask(src.base, params.dark, params.grad)
+        result = blend(src.base, self._smoothed, mask)
         # 指標はノイズ除去の効果だけを測りたいので、透過の前の見た目（元の透明部分は白に合成）で計算する
         display = composite_on_white(result, src.alpha)
         alpha, view, tolerance = src.alpha, display, None
@@ -152,7 +159,7 @@ class PreviewProcessor:
         h, w = src.rgb.shape[:2]
         px0, py0 = max(0, x0 - PREVIEW_PAD), max(0, y0 - PREVIEW_PAD)
         px1, py1 = min(w, x1 + PREVIEW_PAD), min(h, y1 + PREVIEW_PAD)
-        crop = np.ascontiguousarray(src.rgb[py0:py1, px0:px1])
+        crop = np.ascontiguousarray(src.base[py0:py1, px0:px1])
 
         if smoothed_full is not None:   # 全体の平滑化結果が使えるならそこから切り出す
             smoothed = smoothed_full[py0:py1, px0:px1]
@@ -177,13 +184,22 @@ class PreviewProcessor:
 
 
 def load_source(path):
-    """画像を読み込む。大きい画像や壊れたファイルで画面が止まらないよう、裏で実行する"""
+    """画像か動画を読み込む。大きい画像や壊れたファイルで画面が止まらないよう、裏で実行する"""
+    if Path(path).suffix.lower() in VIDEO_SUFFIXES:
+        return load_frame((probe(path), mp4meta.read(path), 0))
     meta, rgb, alpha = load_image(path)
     try:
         info = md.read(path)
     except Exception:   # メタデータが壊れていても、画像は開けるようにする（「なし」とは表示しない）
         info = md.unreadable(path)
     return Source(str(path), rgb, alpha, meta, info)
+
+
+def load_frame(job):
+    """動画の1フレームを読み込む"""
+    info, metadata, index = job
+    rgb, base = read_frame(info, index)
+    return Source(info.path, rgb, None, {}, metadata, base=base, video=info, frame=index)
 
 
 def analyze_source(job):

@@ -19,5 +19,6 @@ ai-illust-cleaner は [MIT License](../LICENSE)（© rou39）で公開してい�
 
 - Qt は LGPL-3.0 で、exe には DLL のまま同梱している（`_internal/PySide6/` の DLL は差し替えられる）
 - opencv-contrib-python に含まれる FFmpeg（動画の読み込み用）は使わないため、exe には同梱していない
+- 動画の処理には、PC に入っている ffmpeg を別のプログラムとして呼び出す。ffmpeg も exe には同梱していない
 - フォントのライセンス文は `gui/assets/fonts/` にある
 - exe は [PyInstaller](https://pyinstaller.org/) で作っている。PyInstaller のブートローダーは、作ったプログラムの配布を認める例外付きの GPL-2.0

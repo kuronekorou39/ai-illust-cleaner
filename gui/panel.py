@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBo
 from cleaner import noise
 from cleaner.cutout import AUTO_MAX
 from cleaner.denoise import DEFAULT_DARK, DEFAULT_GRAD, DEFAULT_LAM
+from cleaner.video import DEFAULT_VIDEO_MODE
 from .widgets import Accordion, ChoiceGrid, Segmented, SliderRow, button, help_button, label
 from .worker import Params
 
@@ -87,6 +88,8 @@ class Panel(QFrame):
 
         self.mode = Segmented([('l0', '面を平坦化'), ('soft', '揺らぎだけ除去')])
         self.mode.changed.connect(self._on_mode)
+        self._video = False
+        self._other_mode = DEFAULT_VIDEO_MODE   # 画像と動画のうち、開いていない方の方式
         self.lam_box = QWidget()
         lam_lay = QVBoxLayout(self.lam_box)
         lam_lay.setContentsMargins(0, 6, 0, 0)
@@ -163,7 +166,8 @@ class Panel(QFrame):
         lay.addWidget(_group('処理'))
         lay.addWidget(_section(label('ノイズ除去', 'section'), self.mode, self.lam_box))
         lay.addWidget(_section(_titled('線の保護', LINE_HELP), self.dark, self.grad))
-        lay.addWidget(_section(cutout_head, self.cutout, self.cutout_opts, spacing=10))
+        self.cutout_box = _section(cutout_head, self.cutout, self.cutout_opts, spacing=10)
+        lay.addWidget(self.cutout_box)
         lay.addWidget(_group('表示'))
         lay.addWidget(_section(self.show_mask))
         noise_body = QWidget()
@@ -183,9 +187,19 @@ class Panel(QFrame):
     def params(self):
         return Params(self.mode.value(), round(self.lam.value() * LAM_STEP, 6),
                       self.dark.value(), self.grad.value(),
-                      self.cutout.isChecked(),
+                      self.cutout.isChecked() and not self._video,
                       None if self.auto_tolerance.isChecked() else self.tolerance.value(),
                       self.holes.isChecked())
+
+    def set_video(self, on):
+        """動画では背景の透過を出さない。方式は、画像と動画で別々に覚える"""
+        if on == self._video:
+            return
+        self._video = on
+        mode, self._other_mode = self._other_mode, self.mode.value()
+        self.mode.set_value(mode)
+        self.lam_box.setVisible(mode == 'l0')
+        self.cutout_box.setVisible(not on)
 
     def noise_key(self):
         return self.algo.value(), self.noise_style.value()

@@ -38,7 +38,7 @@ _QSS = """
 QMainWindow, QDialog { background: @BG; }
 QToolTip { background: @SURFACE; color: @TEXT; border: 1px solid @BORDER_STRONG; padding: 4px 8px; }
 
-#leftFoot { border-top: 1px solid @BORDER; }
+#leftFoot, #frameBar { border-top: 1px solid @BORDER; }
 #section { border-bottom: 1px solid @BORDER; }
 #column { background: @PANEL; }
 #columnLine { background: @BORDER; }

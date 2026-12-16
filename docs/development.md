@@ -8,7 +8,7 @@
 uv sync
 uv run python -m gui              # 起動
 uv run python -m gui 画像.png     # 画像を開いて起動
-uv run pytest                     # テスト
+uv run pytest                     # テスト（動画のテストは、ffmpeg が無ければ飛ばす）
 uv run python tools/build_exe.py  # exe を作り、dist/ に zip をまとめる
 ```
 
@@ -16,7 +16,7 @@ uv run python tools/build_exe.py  # exe を作り、dist/ に zip をまとめ�
 
 | フォルダ | 中身 |
 |---|---|
-| `cleaner/` | 処理の本体（ノイズ除去・ノイズの抽出・背景の透過・メタデータ） |
+| `cleaner/` | 処理の本体（ノイズ除去・ノイズの抽出・背景の透過・メタデータ・動画） |
 | `gui/` | 画面 |
 | `tests/` | テスト |
 | `tools/` | 開発用のスクリプト（下記） |
@@ -31,6 +31,7 @@ uv run python -m cleaner.denoise 入力.png 出力.png --lam 0.005  # 強め（�
 uv run python -m cleaner.denoise 入力.png 出力.png --mode soft  # 控えめ（小さな揺らぎだけ除去）
 uv run python -m cleaner.denoise 入力.png 出力.png --cutout     # 単色の背景を透明にする
 uv run python -m cleaner.denoise 入力フォルダ 出力フォルダ       # 一括処理
+uv run python -m cleaner.video 入力.mp4 出力.mp4                # 動画（ffmpeg が必要）
 ```
 
 メタデータ（PNGテキスト・EXIF・XMP）は既定で引き継ぐ。不要なら `--strip-meta`（色の情報は残る）。

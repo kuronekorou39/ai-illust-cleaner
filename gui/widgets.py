@@ -244,6 +244,44 @@ class SliderRow(QWidget):
         self.slider.setValue(v)
 
 
+class FrameBar(QFrame):
+    """動画のフレームを選ぶ欄"""
+    changed = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('frameBar')
+        self._fps = 1
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setAccessibleName('フレーム')
+        self.slider.valueChanged.connect(self._on_change)
+        self.text = label('', 'monoMuted')
+        self.text.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.text.setMinimumWidth(170)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(20, 10, 20, 10)
+        lay.setSpacing(16)
+        lay.addWidget(label('フレーム', 'small'))
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.text)
+
+    def set_video(self, info):
+        self._fps = float(info.fps)
+        self.slider.blockSignals(True)
+        self.slider.setRange(0, info.frames - 1)
+        self.slider.setPageStep(max(1, round(self._fps)))   # 溝のクリックと PageUp / PageDown で約1秒動く
+        self.slider.setValue(0)
+        self.slider.blockSignals(False)
+        self._show(0)
+
+    def _show(self, v):
+        self.text.setText(f'{v + 1} / {self.slider.maximum() + 1}　{v / self._fps:.2f} 秒')
+
+    def _on_change(self, v):
+        self._show(v)
+        self.changed.emit(v)
+
+
 class StatTile(QFrame):
     """小さな数値表示"""
 

@@ -8,22 +8,25 @@ from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QM
                                QScrollArea, QVBoxLayout, QWidget)
 
 from cleaner import metadata as md
+from cleaner import mp4meta
 from cleaner.denoise import save_clean, save_png
+from cleaner.video import VIDEO_SUFFIXES
 from . import __version__, errors, icons, theme
-from .dialogs import BATCH_SUFFIX, BatchDialog, MetaDialog, SaveDialog
+from .dialogs import BATCH_SUFFIX, BatchDialog, MetaDialog, SaveDialog, VideoDialog
 from .imaging import NOISE_CACHE, composite_on_checker, mask_to_qimage, to_qimage
 from .info import InfoPanel
 from .panel import Panel
 from .viewer import Viewer
-from .widgets import button, label
+from .widgets import FrameBar, button, label
 from .winchrome import apply_dark_titlebar
 from .worker import (FullProcessor, LatestWorker, PreviewProcessor, analyze_source, clamp_preview_rect,
-                     load_source, render_algos, render_noise)
+                     load_frame, load_source, render_algos, render_noise)
 
 APP_NAME = 'ai-illust-cleaner'
 NO_META_SUFFIX = '_nometa'   # 元の画像のまま、メタデータだけ消して保存するときの既定のファイル名の末尾
 IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.jfif', '.jpe', '.webp', '.bmp', '.gif', '.tif', '.tiff')
-OPEN_FILTER = ('画像 (' + ' '.join(f'*{s}' for s in IMAGE_SUFFIXES) + ');;すべてのファイル (*)')
+OPEN_SUFFIXES = IMAGE_SUFFIXES + VIDEO_SUFFIXES
+OPEN_FILTER = ('画像と動画 (' + ' '.join(f'*{s}' for s in OPEN_SUFFIXES) + ');;すべてのファイル (*)')
 FULL_DEBOUNCE_MS = 250    # スライダー操作が止まってから全体処理を始めるまでの待ち
 STATUS_SHOW_MS = 6000     # 保存完了などの一時的なメッセージを出しておく時間
 LARGE_PIXELS = 6_000_000  # これより大きい画像は、全体の処理に時間がかかる旨を処理中に出す
@@ -71,13 +74,18 @@ class MainWindow(QMainWindow):
         self.viewer = Viewer()
         self.info_panel = InfoPanel()
         self.panel = Panel()
+        self.frame_bar = FrameBar()
+        self.frame_bar.hide()
         self._build()
 
         self.full = LatestWorker(FullProcessor(), self)
         self.preview = LatestWorker(PreviewProcessor(), self)
         self.full.done.connect(self._on_full)
         self.preview.done.connect(self._on_preview)
-        for w in (self.full, self.preview):
+        self.frames = LatestWorker(load_frame, self)
+        self.frames.done.connect(self._on_frame)
+        self.frame_bar.changed.connect(self._request_frame)
+        for w in (self.full, self.preview, self.frames):
             w.failed.connect(self._on_failed)
             w.start()
         self._debounce = QTimer(self)
@@ -123,7 +131,11 @@ class MainWindow(QMainWindow):
         lay.setSpacing(0)
         lay.addWidget(self._column(self.info_panel, theme.LEFT_PANEL_WIDTH, foot))
         lay.addWidget(self._line())
-        lay.addWidget(self.viewer, 1)
+        center = QVBoxLayout()
+        center.setSpacing(0)
+        center.addWidget(self.viewer, 1)
+        center.addWidget(self.frame_bar)
+        lay.addLayout(center, 1)
         lay.addWidget(self._line())
         lay.addWidget(self._column(self.panel, theme.PANEL_WIDTH))
         self.setCentralWidget(root)
@@ -173,13 +185,13 @@ class MainWindow(QMainWindow):
         self._status_timer.start(STATUS_SHOW_MS)
 
     def is_idle(self):
-        return not self._awaiting and self._analyzing == 0
+        return not self._awaiting and not self.frames.is_busy() and self._analyzing == 0
 
     # ---- 画像を開く ----
 
     def choose_image(self):
         start = str(Path(self.source.path).parent) if self.source else ''
-        path, _ = QFileDialog.getOpenFileName(self, '画像を開く', start, OPEN_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, '開く', start, OPEN_FILTER)
         if path:
             self.open_image(path)
 
@@ -191,26 +203,43 @@ class MainWindow(QMainWindow):
 
     def _on_load_failed(self, load_id, path, msg):
         if load_id == self._loading:
-            QMessageBox.warning(self, APP_NAME, f'画像を開けませんでした。\n{path}\n\n{msg}')
+            QMessageBox.warning(self, APP_NAME, f'ファイルを開けませんでした。\n{path}\n\n{msg}')
 
     def _on_loaded(self, load_id, src):
         if load_id != self._loading:
             return   # 読み込み中に別の画像が開かれた
         path = src.path
-        self.source = src
-        self.result = None
-        NOISE_CACHE.clear()   # 前の画像のノイズは使わない
-        self._smoothed = (None, None)
         self._toggles = ()
         self.panel.set_toggle_count(0)
         self.panel.pick.setChecked(False)
         self.setWindowTitle(f'{Path(path).name} — {APP_NAME} {__version__}')
+        self.panel.compare.setChecked(False)
+        self.panel.set_video(src.video is not None)
+        if src.video:
+            self.frame_bar.set_video(src.video)
+        self.frame_bar.setVisible(src.video is not None)
+        self.info_panel.set_source(src)
+        self._show_source(src)
+
+    def _request_frame(self, index):
+        self.frames.submit((self.source.video, self.source.metadata, index))
+
+    def _on_frame(self, src):
+        if self.source.video is src.video and src.frame == self.frame_bar.slider.value():   # 動かしている途中のものは捨てる
+            self.info_panel.clear_metrics()
+            self._show_source(src, keep_view=True)
+
+    def _show_source(self, src, keep_view=False):
+        self.source = src
+        self.result = None
+        NOISE_CACHE.clear()   # 前の画像のノイズは使わない
+        self._smoothed = (None, None)
         self._awaiting = False
         self._debounce.stop()
-        self.viewer.set_source(to_qimage(src.display))
-        self.info_panel.set_source(src)
+        self.viewer.set_source(to_qimage(src.display), keep_view)
         self._algos_key = None
-        self.panel.compare.setChecked(False)
+        if self.viewer.mode == 'algos':
+            self._render_algos()
         self._sync_enabled()
         self._run_task(analyze_source, (src, self.panel.noise_key()), self._on_analysis)
         self._on_params(False)   # 開いたらすぐノイズ除去する
@@ -374,15 +403,19 @@ class MainWindow(QMainWindow):
     def save(self):
         """処理を反映するか、どの種類のメタデータを消すかを選んで保存する"""
         info = self.source.metadata
-        ready = self.result is not None and not self._awaiting
+        # 動画は保存のときに全フレームを処理するので、表示中のフレームの結果を待たない
+        ready = self.source.video is not None or (self.result is not None and not self._awaiting)
         apply, keep = self._save_choice
-        dlg = SaveDialog(self, info, ready, apply, keep)
+        dlg = SaveDialog(self, info, ready, apply, keep, video=self.source.video is not None)
         if not dlg.exec():
             return
         apply, remove = dlg.apply_processing(), dlg.selected()
         shown = set(dlg.boxes)   # この画像に無かった種類の選択は、前回のまま持ち越す
         self._save_choice = (apply, frozenset((keep - shown) | (shown - remove)))
         src = Path(self.source.path)
+        if self.source.video:
+            self._save_video(src, apply, remove)
+            return
         keep_format = not apply and info.strippable
         suffix = BATCH_SUFFIX if apply else NO_META_SUFFIX
         ext = src.suffix if keep_format else '.png'
@@ -405,6 +438,27 @@ class MainWindow(QMainWindow):
             return
         self._say(f'保存しました：{Path(path).name}')
 
+    def _save_video(self, src, apply, remove):
+        suffix, ext = (BATCH_SUFFIX, '.mp4') if apply else (NO_META_SUFFIX, src.suffix)
+        path, _ = QFileDialog.getSaveFileName(self, '保存', str(src.with_name(f'{src.stem}{suffix}{ext}')),
+                                              f'動画 (*{ext})')
+        if not path:
+            return
+        dst = Path(path)
+        if dst.suffix.lower() != ext.lower():
+            QMessageBox.warning(self, APP_NAME, f'拡張子を {ext} にしてください。')
+            return
+        saved = lambda _=None: self._say(f'保存しました：{dst.name}')
+        failed = lambda msg: QMessageBox.warning(self, APP_NAME, f'保存できませんでした。\n{path}\n\n{msg}')
+        if apply:
+            dlg = VideoDialog(self, src, dst, self._params(), remove)
+            if dlg.exec():
+                saved()
+            elif dlg.error:
+                failed(dlg.error)
+        else:   # 大きなファイルの写しで画面が止まらないよう、裏で実行する
+            self._run_task(lambda a: mp4meta.strip_file(*a), (src, dst, remove), saved, failed, errors.summary)
+
     def open_batch(self, folder=None):
         BatchDialog(self, self.panel.params(), folder).exec()
 
@@ -419,7 +473,7 @@ class MainWindow(QMainWindow):
         if not urls or not urls[0].isLocalFile():
             return None
         path = Path(urls[0].toLocalFile())
-        return path if path.is_dir() or path.suffix.lower() in IMAGE_SUFFIXES else None
+        return path if path.is_dir() or path.suffix.lower() in OPEN_SUFFIXES else None
 
     def dragEnterEvent(self, e):
         if self._dropped_path(e) is not None:
@@ -437,6 +491,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self.full.stop()
         self.preview.stop()
+        self.frames.stop()
         for task in tuple(self._tasks):
             task.wait()
         super().closeEvent(e)

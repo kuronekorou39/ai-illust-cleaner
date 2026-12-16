@@ -108,14 +108,17 @@ class Viewer(QWidget):
 
     # ---- 画像の設定 ----
 
-    def set_source(self, qimage):
-        """新しい画像を開く"""
+    def set_source(self, qimage, keep_view=False):
+        """新しい画像を開く。keep_view なら拡大と位置を保つ（同じ動画の別のフレーム）"""
         self._layers = {'orig': qimage}
         self._patch = None
         self._size = (qimage.width(), qimage.height())
         self._update_thumb()
         self._sync_overlays()
-        self.fit()
+        if keep_view:
+            self.update()
+        else:
+            self.fit()
 
     def set_layer(self, name, qimage):
         self._layers[name] = qimage
@@ -613,7 +616,7 @@ class Viewer(QWidget):
         title.setWeight(QFont.Medium)
         p.setFont(title)
         p.setPen(QColor(theme.TEXT))
-        p.drawText(QRectF(box.left(), c.y() - 10, box.width(), 30), Qt.AlignCenter, '画像をここにドロップ')
+        p.drawText(QRectF(box.left(), c.y() - 10, box.width(), 30), Qt.AlignCenter, '画像か動画をここにドロップ')
         p.setFont(QFont(theme.FONT_UI, 10))
         p.setPen(QColor(theme.MUTED))
         p.drawText(QRectF(box.left(), c.y() + 24, box.width(), 24), Qt.AlignCenter, 'またはクリックしてファイルを選択')

@@ -26,7 +26,7 @@ GROUPS = {
     'c2pa': ('C2PA', '画像の出どころを証明する、署名付きの情報（コンテンツクレデンシャル）です。'),
     'other': ('その他', 'タイトル・作者・コメント・IPTC・解釈できないデータなど、上記以外の情報です。'),
 }
-STRIPPABLE_FORMATS = ('PNG', 'JPEG', 'WEBP')   # ファイルの該当部分だけを取り除けるもの
+STRIPPABLE_FORMATS = ('PNG', 'JPEG', 'WEBP', 'MP4', 'MOV')   # ファイルの該当部分だけを取り除けるもの（動画は mp4meta）
 
 # 生成ツールが書き込むPNGテキストのキー
 GEN_KEYS = ('parameters', 'prompt', 'workflow', 'invokeai_metadata', 'invokeai_graph', 'sd-metadata', 'Dream',
@@ -447,14 +447,23 @@ def xmp_fields(xmp):
 def find_c2pa(data, fmt):
     """C2PA のマニフェストがあれば、その概要を返す（無ければ None）"""
     blocks = [body for kind, body in _safe(_iter_blocks(data, fmt)) if kind == 'c2pa']
-    if not blocks:
-        return None
-    raw = b''.join(blocks)
+    return c2pa_summary(b''.join(blocks)) if blocks else None
+
+
+def c2pa_summary(raw):
     text = f'{len(raw):,} バイト'
+    generator = _c2pa_generator(raw)
+    return text + f'　作成：{generator}' if generator else text
+
+
+def _c2pa_generator(raw):
+    """マニフェストを作ったツールの名前"""
+    info = re.search(rb'claim_generator_info.{1,3}?dname(?:([\x60-\x77])|\x78(.))', raw, re.S)   # 版2の書き方
+    if info:
+        size = info.group(1)[0] - 0x60 if info.group(1) else info.group(2)[0]
+        return raw[info.end():info.end() + size].decode('utf-8', 'replace')
     found = re.search(rb'claim_generator.{1,3}?([\x20-\x7e]{3,80})', raw)
-    if found:
-        text += f'　作成：{found.group(1).decode("ascii")}'
-    return text
+    return found.group(1).decode('ascii') if found else None
 
 
 # ---------------------------------------------------------------- 生成情報の解析
