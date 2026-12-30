@@ -1,9 +1,11 @@
 # v から始まるタグ（例: v0.1.0）を push すると、exe を作って動作を確かめ、GitHub のリリースに zip を載せる
+# 手動で動かしたときは、確認だけでリリースは作らない
 name: release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,15 +16,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
+      - name: ffmpeg を入れる（動画のテストに使う）
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 8.0.1
+          SHA256: a0c715acca3839bfd203e600a7775b83cfe3ff928a4eceb9ca54f2982365901c
+        run: |
+          $name = "ffmpeg-$env:VERSION-essentials_build"
+          $file = "$env:RUNNER_TEMP/$name.7z"
+          gh release download $env:VERSION --repo GyanD/codexffmpeg --pattern "$name.7z" --output $file
+          if ((Get-FileHash $file).Hash -ne $env:SHA256) { throw 'ffmpeg のハッシュが違います' }
+          7z x $file "-o$env:RUNNER_TEMP" -y
+          "$env:RUNNER_TEMP/$name/bin" >> $env:GITHUB_PATH
       - run: uv sync
-      - run: uv run pytest -q
+      - run: uv run pytest -q -rs
       - run: uv run python tools/build_exe.py
-      - name: exe の動作確認（画面を出さずに画像を開いて処理する）
+      - name: exe の動作確認（画面を出さずに画像と動画を開いて処理する）
         shell: pwsh
         run: |
-          $p = Start-Process dist/ai-illust-cleaner/ai-illust-cleaner.exe -ArgumentList '--smoke-test', 'docs/sample.png', 'smoke.png' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content smoke.log; exit 1 }
+          ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=10:duration=1 smoke.mp4
+          foreach ($src in 'docs/sample.png', 'smoke.mp4') {
+            $p = Start-Process dist/ai-illust-cleaner/ai-illust-cleaner.exe -ArgumentList '--smoke-test', $src, 'smoke.png' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content smoke.log; exit 1 }
+          }
       - name: リリースを作る
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

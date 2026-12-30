@@ -58,3 +58,4 @@ exe は `ai-illust-cleaner.exe --smoke-test 入力画像 出力.png` で、画�
 2. `v0.1.0` のようなタグを push する
 
 GitHub Actions がテストを走らせ、exe を作って動作を確かめ、Releases に zip を載せる。
+リリースせずに確認だけしたいときは、`gh workflow run release.yml` で手動で動かす。
