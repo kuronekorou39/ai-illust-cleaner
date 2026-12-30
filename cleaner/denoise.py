@@ -65,6 +65,7 @@ def clean(rgb, mode='l0', lam=DEFAULT_LAM, dark=DEFAULT_DARK, grad_th=DEFAULT_GR
     return blend(rgb, smooth(rgb, mode, lam), line_mask(rgb, dark, grad_th))
 
 
+IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.jfif', '.jpe', '.webp', '.bmp', '.gif', '.tif', '.tiff')
 MIN_SIDE = 16             # 短い辺がこれ未満の画像は、ノイズの計算が成り立たない
 _GRAY16 = ('I;16', 'I;16B', 'I;16L', 'I')
 

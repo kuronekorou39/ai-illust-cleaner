@@ -2,7 +2,7 @@
 
 使い方:
   uv run python -m gui                 # 起動
-  uv run python -m gui 画像.png        # 画像を開いて起動
+  uv run python -m gui 画像.png        # 画像を開いて起動（複数も可）
 """
 import sys
 
@@ -25,7 +25,7 @@ def main():
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:
-        win.open_image(sys.argv[1])
+        win.open_paths(sys.argv[1:])
     sys.exit(app.exec())
 
 

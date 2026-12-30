@@ -94,6 +94,7 @@ class InfoPanel(QFrame):
 
         # ファイル
         self.open_btn = button('開く')
+        self.open_btn.setToolTip('複数選べます。Ctrl+V で貼り付けもできます')
         self.batch_btn = button('フォルダを一括処理')
         for b, icon_name in ((self.open_btn, 'open'), (self.batch_btn, 'batch')):
             b.setIcon(icons.icon(icon_name, 16))

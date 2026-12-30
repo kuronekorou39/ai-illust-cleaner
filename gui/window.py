@@ -1,21 +1,25 @@
 """メインウィンドウ"""
+import tempfile
 from dataclasses import replace
+from datetime import datetime
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMessageBox,
+from PySide6.QtCore import QMimeData, QStandardPaths, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMessageBox,
                                QScrollArea, QVBoxLayout, QWidget)
 
 from cleaner import metadata as md
 from cleaner import mp4meta
-from cleaner.denoise import save_clean, save_png
-from cleaner.video import VIDEO_SUFFIXES
+from cleaner.denoise import IMAGE_SUFFIXES, save_clean, save_png
 from . import __version__, errors, icons, theme
-from .dialogs import BATCH_SUFFIX, BatchDialog, MetaDialog, SaveDialog, VideoDialog
+from .dialogs import BATCH_DEFAULT_SUBDIR, BATCH_SUFFIX, BatchDialog, MetaDialog, SaveDialog, VideoDialog
 from .imaging import NOISE_CACHE, composite_on_checker, mask_to_qimage, to_qimage
 from .info import InfoPanel
+from .intake import OPEN_SUFFIXES, expand, mime_image, mime_paths, store_image
 from .panel import Panel
+from .strip import ImageStrip
 from .viewer import Viewer
 from .widgets import FrameBar, button, label
 from .winchrome import apply_dark_titlebar
@@ -24,12 +28,11 @@ from .worker import (FullProcessor, LatestWorker, PreviewProcessor, analyze_sour
 
 APP_NAME = 'ai-illust-cleaner'
 NO_META_SUFFIX = '_nometa'   # 元の画像のまま、メタデータだけ消して保存するときの既定のファイル名の末尾
-IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.jfif', '.jpe', '.webp', '.bmp', '.gif', '.tif', '.tiff')
-OPEN_SUFFIXES = IMAGE_SUFFIXES + VIDEO_SUFFIXES
 OPEN_FILTER = ('画像と動画 (' + ' '.join(f'*{s}' for s in OPEN_SUFFIXES) + ');;すべてのファイル (*)')
 FULL_DEBOUNCE_MS = 250    # スライダー操作が止まってから全体処理を始めるまでの待ち
 STATUS_SHOW_MS = 6000     # 保存完了などの一時的なメッセージを出しておく時間
 LARGE_PIXELS = 6_000_000  # これより大きい画像は、全体の処理に時間がかかる旨を処理中に出す
+CLIP_NOTE = 'クリップボードの画像には、元のファイルのメタデータは含まれません'
 LARGE_NOTICE = '大きな画像のため、全体の処理に時間がかかります'
 
 
@@ -65,7 +68,11 @@ class MainWindow(QMainWindow):
         self._save_choice = (True, frozenset())   # 前回の保存の設定 (処理を反映するか, 残すと選んだ種類)
         self._awaiting = False      # 現在の設定での全体処理の結果を待っているか
         self._analyzing = 0         # 実行中の指標計算の数
-        self._toggles = ()          # 透過をクリックで反転させた位置（画像ごと）
+        self._toggles = ()          # 表示中の画像で、透過をクリックで反転させた位置
+        self._picks = {}            # 画像ごとの _toggles（ファイルの Path -> 位置の並び）
+        self._clip_dir = None       # 貼り付けた画像を置く一時フォルダ（閉じるときに消す）
+        self._clips = set()         # 貼り付けた画像の Path
+        self._last_dir = None       # 前回の保存先
         self._smoothed = (None, None)   # (条件, 平滑化結果)。プレビューで使い回す
         self._tasks = set()         # 実行中の Task（閉じるときに終わるのを待つ）
         self._load_ids = count(1)
@@ -76,6 +83,7 @@ class MainWindow(QMainWindow):
         self.panel = Panel()
         self.frame_bar = FrameBar()
         self.frame_bar.hide()
+        self.strip = ImageStrip()
         self._build()
 
         self.full = LatestWorker(FullProcessor(), self)
@@ -107,6 +115,11 @@ class MainWindow(QMainWindow):
         self.info_panel.openRequested.connect(self.choose_image)
         self.info_panel.batchRequested.connect(lambda: self.open_batch())
         self.viewer.openRequested.connect(self.choose_image)
+        self.strip.picked.connect(self._load)
+        self.strip.changed.connect(self._sync_enabled)
+        for keys, action in ((QKeySequence.Paste, self.paste), (QKeySequence.Open, self.choose_image),
+                             (QKeySequence.Save, self.save_btn.click)):
+            QShortcut(keys, self, action)
         self._sync_enabled()
 
     # ---- 画面の組み立て ----
@@ -117,6 +130,8 @@ class MainWindow(QMainWindow):
         self.status.setWordWrap(True)
         self.save_btn = button('保存', 'primary')
         self.save_btn.clicked.connect(self.save)
+        self.save_all_btn = button('', 'secondary')
+        self.save_all_btn.clicked.connect(self.save_all)
         foot = QFrame()
         foot.setObjectName('leftFoot')
         fl = QVBoxLayout(foot)
@@ -124,6 +139,7 @@ class MainWindow(QMainWindow):
         fl.setSpacing(8)
         fl.addWidget(self.status)
         fl.addWidget(self.save_btn)
+        fl.addWidget(self.save_all_btn)
 
         root = QWidget()
         lay = QHBoxLayout(root)
@@ -135,6 +151,7 @@ class MainWindow(QMainWindow):
         center.setSpacing(0)
         center.addWidget(self.viewer, 1)
         center.addWidget(self.frame_bar)
+        center.addWidget(self.strip)
         lay.addLayout(center, 1)
         lay.addWidget(self._line())
         lay.addWidget(self._column(self.panel, theme.PANEL_WIDTH))
@@ -176,6 +193,9 @@ class MainWindow(QMainWindow):
         self.panel.setEnabled(has)
         self.save_btn.setVisible(has)
         self.save_btn.setEnabled(has)
+        images = len(self._listed_images())
+        self.save_all_btn.setVisible(has and images > 1)
+        self.save_all_btn.setText(f'{images} 枚をまとめて保存')
         self.viewer.set_busy(self._awaiting or self._analyzing > 0)
         large = has and self.source.rgb.shape[0] * self.source.rgb.shape[1] > LARGE_PIXELS
         self.viewer.set_notice(LARGE_NOTICE if large and self._awaiting else None)
@@ -190,29 +210,96 @@ class MainWindow(QMainWindow):
     # ---- 画像を開く ----
 
     def choose_image(self):
-        start = str(Path(self.source.path).parent) if self.source else ''
-        path, _ = QFileDialog.getOpenFileName(self, '開く', start, OPEN_FILTER)
-        if path:
-            self.open_image(path)
+        start = str(self._folder_of(Path(self.source.path))) if self.source else ''
+        paths, _ = QFileDialog.getOpenFileNames(self, '開く', start, OPEN_FILTER)
+        self.open_paths(paths)
 
     def open_image(self, path):
+        self.open_paths([path])
+
+    def open_paths(self, paths):
+        """ファイルを一覧に加え、そのうち最初のものを表示する。フォルダ1つだけなら一括処理を開く"""
+        paths = [Path(p).absolute() for p in paths]
+        if len(paths) == 1 and paths[0].is_dir():
+            self.open_batch(paths[0])
+            return
+        files = expand(paths)
+        if not files:
+            return
+        for p in files:   # 開き直したら、クリックでの切り替えは最初から
+            self._picks.pop(p, None)
+        self.strip.add(files)
+        self._load(files[0])
+
+    def paste(self):
+        """クリップボードのファイルか画像を取り込む"""
+        mime = QApplication.clipboard().mimeData() or QMimeData()   # 空のときは None が返ることがある
+        paths = mime_paths(mime)
+        if paths:   # エクスプローラーなどでコピーしたファイルは、ドロップと同じに扱う
+            self.open_paths(paths)
+            return
+        image = mime_image(mime)
+        if image is None:
+            self._say('クリップボードに画像がありません')
+            return
+        self._run_task(store_image, (image, self._new_clip()), self.open_image, self._on_paste_failed, errors.summary)
+
+    def _new_clip(self):
+        """貼り付けた画像を置く場所。ほかの処理がファイルを前提にしているので、一時フォルダに書いてから開く"""
+        if self._clip_dir is None:
+            self._clip_dir = tempfile.TemporaryDirectory(prefix=f'{APP_NAME}-', ignore_cleanup_errors=True)
+        base = Path(self._clip_dir.name).absolute() / f'クリップボード_{datetime.now():%Y%m%d_%H%M%S}.png'
+        path = base
+        for n in count(2):
+            if path not in self._clips:
+                break
+            path = base.with_stem(f'{base.stem}_{n}')
+        self._clips.add(path)
+        return path
+
+    def _on_paste_failed(self, msg):
+        QMessageBox.warning(self, APP_NAME, f'クリップボードの画像を開けませんでした。\n\n{msg}')
+
+    def _folder_of(self, src):
+        """開く・保存するときに最初に出すフォルダ。貼り付けた画像は元のフォルダが無いので、前回の保存先かピクチャ"""
+        if src not in self._clips:
+            return src.parent
+        return self._last_dir or Path(QStandardPaths.writableLocation(QStandardPaths.PicturesLocation))
+
+    def _listed_images(self):
+        """一覧のうち、まとめて保存できるもの（動画は1本ずつ保存する）"""
+        return [p for p in self.strip.paths() if p.suffix.lower() in IMAGE_SUFFIXES]
+
+    def _load(self, path):
         """裏で読み込み、読めたら表示する。大きい画像や壊れたファイルでも画面は止まらない"""
+        self.strip.select(path)
         load_id = self._loading = next(self._load_ids)
         self._run_task(load_source, path, lambda src: self._on_loaded(load_id, src),
                        lambda msg: self._on_load_failed(load_id, path, msg), errors.summary)
 
     def _on_load_failed(self, load_id, path, msg):
-        if load_id == self._loading:
-            QMessageBox.warning(self, APP_NAME, f'ファイルを開けませんでした。\n{path}\n\n{msg}')
+        if load_id != self._loading:
+            return
+        QMessageBox.warning(self, APP_NAME, f'ファイルを開けませんでした。\n{path}\n\n{msg}')
+        shown = Path(self.source.path) if self.source else None
+        if path != shown:
+            self.strip.remove(path)
+        rest = self.strip.paths()
+        if shown in rest:   # 表示中の画像に印を戻す
+            self.strip.select(shown)
+        elif rest:
+            self._load(rest[0])
 
     def _on_loaded(self, load_id, src):
         if load_id != self._loading:
             return   # 読み込み中に別の画像が開かれた
-        path = src.path
-        self._toggles = ()
-        self.panel.set_toggle_count(0)
+        path = Path(src.path)
+        if path in self._clips and not src.metadata.entries:
+            src.metadata.notes.append(CLIP_NOTE)
+        self._toggles = self._picks.get(path, ())
+        self.panel.set_toggle_count(len(self._toggles))
         self.panel.pick.setChecked(False)
-        self.setWindowTitle(f'{Path(path).name} — {APP_NAME} {__version__}')
+        self.setWindowTitle(f'{path.name} — {APP_NAME} {__version__}')
         self.panel.compare.setChecked(False)
         self.panel.set_video(src.video is not None)
         if src.video:
@@ -319,13 +406,14 @@ class MainWindow(QMainWindow):
         return replace(self.panel.params(), toggles=self._toggles)
 
     def _on_picked(self, x, y):
-        self._toggles = self._toggles + ((x, y),)
-        self.panel.set_toggle_count(len(self._toggles))
-        self._on_params(False)
+        self._set_toggles(self._toggles + ((x, y),))
 
     def _clear_toggles(self):
-        self._toggles = ()
-        self.panel.set_toggle_count(0)
+        self._set_toggles(())
+
+    def _set_toggles(self, toggles):
+        self._toggles = self._picks[Path(self.source.path)] = toggles
+        self.panel.set_toggle_count(len(toggles))
         self._on_params(False)
 
     def _on_params(self, interactive):
@@ -419,7 +507,7 @@ class MainWindow(QMainWindow):
         keep_format = not apply and info.strippable
         suffix = BATCH_SUFFIX if apply else NO_META_SUFFIX
         ext = src.suffix if keep_format else '.png'
-        path, _ = QFileDialog.getSaveFileName(self, '保存', str(src.with_name(f'{src.stem}{suffix}{ext}')),
+        path, _ = QFileDialog.getSaveFileName(self, '保存', str(self._folder_of(src) / f'{src.stem}{suffix}{ext}'),
                                               f'{info.format if keep_format else "PNG"} (*{ext})')
         if not path:
             return
@@ -436,6 +524,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, f'保存できませんでした。\n{path}\n\n{e}')
             return
+        self._last_dir = Path(path).parent
         self._say(f'保存しました：{Path(path).name}')
 
     def _save_video(self, src, apply, remove):
@@ -459,39 +548,34 @@ class MainWindow(QMainWindow):
         else:   # 大きなファイルの写しで画面が止まらないよう、裏で実行する
             self._run_task(lambda a: mp4meta.strip_file(*a), (src, dst, remove), saved, failed, errors.summary)
 
+    def save_all(self):
+        """一覧の画像すべてに、表示中と同じ設定を反映して保存する"""
+        files = self._listed_images()
+        BatchDialog(self, self.panel.image_params(), files=files, toggles=self._picks,
+                    out_dir=self._folder_of(files[0]) / BATCH_DEFAULT_SUBDIR).exec()
+
     def open_batch(self, folder=None):
-        BatchDialog(self, self.panel.params(), folder).exec()
+        BatchDialog(self, self.panel.image_params(), folder).exec()
 
     def open_meta(self):
         MetaDialog(self, self.source.metadata).exec()
 
     # ---- ドラッグ＆ドロップ ----
 
-    @staticmethod
-    def _dropped_path(e):
-        urls = e.mimeData().urls()
-        if not urls or not urls[0].isLocalFile():
-            return None
-        path = Path(urls[0].toLocalFile())
-        return path if path.is_dir() or path.suffix.lower() in OPEN_SUFFIXES else None
-
     def dragEnterEvent(self, e):
-        if self._dropped_path(e) is not None:
+        if mime_paths(e.mimeData()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        path = self._dropped_path(e)
-        if path is None:
-            return
-        if path.is_dir():
-            self.open_batch(path)
-        else:
-            self.open_image(path)
+        self.open_paths(mime_paths(e.mimeData()))
 
     def closeEvent(self, e):
         self.full.stop()
         self.preview.stop()
         self.frames.stop()
+        self.strip.stop()
         for task in tuple(self._tasks):
             task.wait()
+        if self._clip_dir is not None:
+            self._clip_dir.cleanup()
         super().closeEvent(e)

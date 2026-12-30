@@ -1,4 +1,4 @@
-"""メタデータの表示・消去、フォルダ一括処理のダイアログ"""
+"""メタデータの表示・保存・一括処理のダイアログ"""
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -8,13 +8,12 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 
 from cleaner import metadata as md
 from cleaner.cutout import cutout, merge_alpha
-from cleaner.denoise import clean, load_image, save_png
+from cleaner.denoise import IMAGE_SUFFIXES, clean, load_image, save_png
 from cleaner.video import Cancelled, process_video
 from .errors import summary as error_summary
 from .widgets import Segmented, button, label
 from .winchrome import apply_dark_titlebar
 
-BATCH_PATTERN = '*.png'
 BATCH_SUFFIX = '_clean'
 BATCH_DEFAULT_SUBDIR = 'clean'
 
@@ -269,18 +268,23 @@ def batch_output(out_dir, src):
 
 def batch_sources(folder):
     """一括処理の対象。以前の処理結果（元の画像が同じフォルダにある *_clean.png）は除く"""
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES and p.is_file())
+    stems = {p.stem for p in files}
+
     def is_result(p):
-        return p.stem.endswith(BATCH_SUFFIX) and p.with_name(p.stem[:-len(BATCH_SUFFIX)] + p.suffix).exists()
-    return [p for p in sorted(folder.glob(BATCH_PATTERN)) if not is_result(p)]
+        return (p.suffix.lower() == '.png' and p.stem.endswith(BATCH_SUFFIX)
+                and p.stem[:-len(BATCH_SUFFIX)] in stems)
+    return [p for p in files if not is_result(p)]
 
 
 class BatchThread(QThread):
     progress = Signal(int, str)       # 完了した枚数、処理したファイル名
     finished_all = Signal(int, list)  # 成功した枚数、失敗の一覧
 
-    def __init__(self, files, out_dir, params, strip_meta, parent=None):
+    def __init__(self, files, out_dir, params, strip_meta, toggles, parent=None):
         super().__init__(parent)
         self._files, self._out_dir = files, out_dir
+        self._toggles = toggles
         self._params, self._strip_meta = params, strip_meta
         self.cancelled = False
 
@@ -294,7 +298,7 @@ class BatchThread(QThread):
                 meta, rgb, alpha = load_image(src)
                 out = clean(rgb, p.mode, p.lam, p.dark, p.grad)
                 if p.cutout:
-                    out, cut, _ = cutout(out, p.tolerance, p.holes, existing=alpha)
+                    out, cut, _ = cutout(out, p.tolerance, p.holes, self._toggles.get(src, ()), alpha)
                     alpha = merge_alpha(cut, alpha)
                 save_png(out, alpha, meta, batch_output(self._out_dir, src), self._strip_meta)
                 ok += 1
@@ -305,22 +309,30 @@ class BatchThread(QThread):
 
 
 class BatchDialog(_Dialog):
-    """フォルダ内のPNGを、現在の設定でまとめて処理する"""
+    """フォルダ内の画像か、取り込み済みの画像（files）を、現在の設定でまとめて処理する
 
-    def __init__(self, parent, params, folder=None):
-        super().__init__(parent, 'フォルダを一括処理', 560)
+    toggles は、クリックで透明を切り替えた位置（ファイルの Path -> 位置の並び）
+    """
+
+    def __init__(self, parent, params, folder=None, files=None, out_dir=None, toggles=None):
+        super().__init__(parent, 'フォルダを一括処理' if files is None else 'まとめて保存', 560)
         self._params = params
+        self._given = files
+        self._toggles = toggles or {}
         self._thread = None
 
         self.src = QLineEdit()
         self.dst = QLineEdit()
-        self.src.setPlaceholderText('処理したいPNGが入ったフォルダ')
+        self.src.setPlaceholderText('処理したい画像が入ったフォルダ')
         self.dst.setPlaceholderText('保存先のフォルダ')
         self.src.textChanged.connect(self._on_src)
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(10)
-        for row, (text, edit) in enumerate((('入力フォルダ', self.src), ('出力フォルダ', self.dst))):
+        folders = [('入力フォルダ', self.src), ('出力フォルダ', self.dst)]
+        if files is not None:
+            folders = folders[1:]
+        for row, (text, edit) in enumerate(folders):
             name = label(text)
             name.setBuddy(edit)
             pick = button('選ぶ')
@@ -361,6 +373,8 @@ class BatchDialog(_Dialog):
         self.body.addLayout(foot)
         if folder:
             self.src.setText(str(folder))
+        if out_dir:
+            self.dst.setText(str(out_dir))
         self._on_src()
 
     def _pick(self, edit):
@@ -369,6 +383,8 @@ class BatchDialog(_Dialog):
             edit.setText(path)
 
     def _files(self):
+        if self._given is not None:
+            return self._given
         src = Path(self.src.text())
         return batch_sources(src) if self.src.text() and src.is_dir() else []
 
@@ -377,8 +393,10 @@ class BatchDialog(_Dialog):
         if files and not self.dst.text():
             self.dst.setText(str(Path(self.src.text()) / BATCH_DEFAULT_SUBDIR))
         self.run.setEnabled(bool(files))
-        if self.src.text():
-            self.status.setText(f'PNG {len(files)} 枚が対象です。' if files else 'このフォルダにPNGが見つかりません。')
+        if files:
+            self.status.setText(f'画像 {len(files)} 枚が対象です。')
+        elif self.src.text():
+            self.status.setText('このフォルダに画像が見つかりません。')
 
     def _start(self):
         if self._thread is not None:   # 実行中に押されたら中止
@@ -393,7 +411,8 @@ class BatchDialog(_Dialog):
         self.bar.setValue(0)
         self.run.setText('中止')
         self.close_btn.setEnabled(False)
-        self._thread = BatchThread(files, Path(self.dst.text()), self._params, self.strip_meta.isChecked(), self)
+        self._thread = BatchThread(files, Path(self.dst.text()), self._params, self.strip_meta.isChecked(),
+                                   self._toggles, self)
         self._thread.progress.connect(self._on_progress)
         self._thread.finished_all.connect(self._on_finished)
         self._thread.start()

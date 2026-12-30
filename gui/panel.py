@@ -1,4 +1,6 @@
 """右側の調整パネル。上は保存する画像に反映する「処理」、下は見え方だけを変える「表示」"""
+from dataclasses import replace
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
@@ -190,6 +192,11 @@ class Panel(QFrame):
                       self.cutout.isChecked() and not self._video,
                       None if self.auto_tolerance.isChecked() else self.tolerance.value(),
                       self.holes.isChecked())
+
+    def image_params(self):
+        """画像用の設定。動画を開いていても、画像をまとめて処理するときはこちらを使う"""
+        return replace(self.params(), mode=self._other_mode if self._video else self.mode.value(),
+                       cutout=self.cutout.isChecked())
 
     def set_video(self, on):
         """動画では背景の透過を出さない。方式は、画像と動画で別々に覚える"""

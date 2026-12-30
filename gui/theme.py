@@ -38,7 +38,7 @@ _QSS = """
 QMainWindow, QDialog { background: @BG; }
 QToolTip { background: @SURFACE; color: @TEXT; border: 1px solid @BORDER_STRONG; padding: 4px 8px; }
 
-#leftFoot, #frameBar { border-top: 1px solid @BORDER; }
+#leftFoot, #frameBar, #strip { border-top: 1px solid @BORDER; }
 #section { border-bottom: 1px solid @BORDER; }
 #column { background: @PANEL; }
 #columnLine { background: @BORDER; }
@@ -126,6 +126,15 @@ QPlainTextEdit { font-family: '@FONT_MONO', '@FONT_UI'; font-size: 12px; }
 QProgressBar { background: @BORDER_STRONG; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }
 QProgressBar::chunk { background: @ACCENT; border-radius: 2px; }
 
+#stripList { background: transparent; border: none; }
+#stripList::item { border: 2px solid transparent; border-radius: 6px; }
+#stripList::item:hover { border-color: @BORDER_STRONG; }
+#stripList::item:selected { border-color: @ACCENT; background: transparent; }
+
+QScrollBar:horizontal { background: transparent; height: 8px; margin: 0; }
+QScrollBar::handle:horizontal { background: @BORDER_STRONG; border-radius: 4px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
 QScrollBar::handle:vertical { background: @BORDER_STRONG; border-radius: 5px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }

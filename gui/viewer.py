@@ -619,7 +619,7 @@ class Viewer(QWidget):
         p.drawText(QRectF(box.left(), c.y() - 10, box.width(), 30), Qt.AlignCenter, '画像か動画をここにドロップ')
         p.setFont(QFont(theme.FONT_UI, 10))
         p.setPen(QColor(theme.MUTED))
-        p.drawText(QRectF(box.left(), c.y() + 24, box.width(), 24), Qt.AlignCenter, 'またはクリックしてファイルを選択')
+        p.drawText(QRectF(box.left(), c.y() + 24, box.width(), 24), Qt.AlignCenter, 'クリックで選択、Ctrl+V で貼り付け')
 
     def _paint_busy(self, p):
         w = self.width()
